@@ -49,6 +49,7 @@ CONFIG = load_config()
 dbus_service = None
 last_message_time = 0.0
 
+
 def init_dbus():
     DBusGMainLoop(set_as_default=True)
     svc = VeDbusService(CONFIG["service_name"], register=False)
@@ -65,6 +66,7 @@ def init_dbus():
     svc.add_path("/MaxApparentPower", CONFIG["max_power"])
     svc.add_path("/Ac/Power", 0.0, writeable=True)
     svc.add_path("/Ac/Energy/Forward", None, writeable=True)
+    svc.add_path("/Ac/Temperature", None, writeable=True)
 
     phase = CONFIG["phase"]
     svc.add_path(f"/Ac/{phase}/Power", 0.0, writeable=True)
@@ -74,14 +76,14 @@ def init_dbus():
     return svc
 
 
-def set_zero_power():
-    """Reset power and current to 0 (e.g. at night when InverterStatus == -1)."""
+def set_offline_values():
+    """Reset power to 0 W and clear temperature when inverter is offline or stale."""
     if dbus_service is None:
         return
     phase = CONFIG["phase"]
     dbus_service["/Ac/Power"] = 0.0
     dbus_service[f"/Ac/{phase}/Power"] = 0.0
-    dbus_service[f"/Ac/{phase}/Current"] = 0.0
+    dbus_service["/Ac/Temperature"] = None
 
 
 def on_connect(client, userdata, flags, rc, properties=None):
@@ -105,10 +107,10 @@ def on_message(client, userdata, msg):
     last_message_time = time.monotonic()
     dbus_service["/Connected"] = 1
 
-    # Inverter is offline at night (InverterStatus == -1)
+    # Inverter is off / offline (e.g. at night when InverterStatus == -1)
     status = data.get("InverterStatus")
     if status is not None and int(status) == -1:
-        set_zero_power()
+        set_offline_values()
         return
 
     # AC power (prefer OutputPower, fallback to L1ThreePhaseGridOutputPower)
@@ -119,13 +121,9 @@ def on_message(client, userdata, msg):
     raw_voltage = data.get("L1ThreePhaseGridVoltage")
     voltage = round(float(raw_voltage), 1) if raw_voltage is not None else None
 
-    # Calculate current from power and voltage
-    current = round(power / voltage, 2) if (voltage and voltage > 0) else 0.0
-
     phase = CONFIG["phase"]
     dbus_service["/Ac/Power"] = power
     dbus_service[f"/Ac/{phase}/Power"] = power
-    dbus_service[f"/Ac/{phase}/Current"] = current
     if voltage is not None:
         dbus_service[f"/Ac/{phase}/Voltage"] = voltage
 
@@ -133,11 +131,18 @@ def on_message(client, userdata, msg):
     if data.get("TotalGenerateEnergy") is not None:
         dbus_service["/Ac/Energy/Forward"] = round(float(data["TotalGenerateEnergy"]), 2)
 
+    # Current inverter temperature in °C; clear if missing
+    raw_temp = data.get("InverterTemperature", data.get("TemperatureInsideIPM"))
+    if raw_temp is not None:
+        dbus_service["/Ac/Temperature"] = round(float(raw_temp), 1)
+    else:
+        dbus_service["/Ac/Temperature"] = None
+
 
 def check_timeout():
-    """Avoid stale power readings if the gateway stops publishing."""
+    """Avoid stale power and temperature readings if no new MQTT messages arrive."""
     if last_message_time > 0 and (time.monotonic() - last_message_time) > CONFIG["message_timeout"]:
-        set_zero_power()
+        set_offline_values()
     return True
 
 
