@@ -1,48 +1,74 @@
 #!/usr/bin/env python3
+import configparser
 import json
 import logging
+import os
 import sys
 import time
 import paho.mqtt.client as mqtt
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
-sys.path.insert(0, "/data/dbus-oig-mqtt")
-sys.path.insert(1, "/opt/victronenergy/dbus-modem")
-sys.path.insert(2, "/opt/victronenergy/velib_python")
+sys.path.insert(0, "/opt/victronenergy/dbus-modem")
+sys.path.insert(1, "/opt/victronenergy/velib_python")
 
-import config
 from vedbus import VeDbusService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
+BASE_DIR = os.path.dirname(os.path.realpath(__file__))
+CONFIG_PATH = os.path.join(BASE_DIR, "config.ini")
+
+
+def load_config():
+    cfg = configparser.ConfigParser()
+    if not cfg.read(CONFIG_PATH):
+        raise FileNotFoundError(f"Configuration file not found: {CONFIG_PATH}")
+
+    phase = cfg.get("PVINVERTER", "phase", fallback="L1").strip().upper()
+    if phase not in ("L1", "L2", "L3"):
+        raise ValueError(f"Invalid phase '{phase}' in config.ini (expected L1, L2, or L3)")
+
+    return {
+        "mqtt_host": cfg.get("MQTT", "host", fallback="127.0.0.1").strip(),
+        "mqtt_port": cfg.getint("MQTT", "port", fallback=1883),
+        "mqtt_topic": cfg.get("MQTT", "topic", fallback="growatt/solar").strip(),
+        "mqtt_user": cfg.get("MQTT", "username", fallback="").strip(),
+        "mqtt_pass": cfg.get("MQTT", "password", fallback="").strip(),
+        "service_name": cfg.get("PVINVERTER", "service_name", fallback="com.victronenergy.pvinverter.oig_mqtt").strip(),
+        "device_instance": cfg.getint("PVINVERTER", "device_instance", fallback=52),
+        "custom_name": cfg.get("PVINVERTER", "custom_name", fallback="Growatt PV").strip(),
+        "phase": phase,
+        "position": cfg.getint("PVINVERTER", "position", fallback=0),
+        "max_power": cfg.getint("PVINVERTER", "max_power", fallback=3000),
+        "message_timeout": cfg.getint("PVINVERTER", "message_timeout", fallback=120),
+    }
+
+
+CONFIG = load_config()
 dbus_service = None
 last_message_time = 0.0
 
-
 def init_dbus():
     DBusGMainLoop(set_as_default=True)
-    svc = VeDbusService(config.SERVICE_NAME, register=False)
+    svc = VeDbusService(CONFIG["service_name"], register=False)
 
     svc.add_path("/Mgmt/ProcessName", __file__)
     svc.add_path("/Mgmt/ProcessVersion", "1.0")
     svc.add_path("/Mgmt/Connection", "MQTT OpenInverterGateway")
-    svc.add_path("/DeviceInstance", config.DEVICE_INSTANCE)
+    svc.add_path("/DeviceInstance", CONFIG["device_instance"])
     svc.add_path("/ProductId", 0xA144)
-    svc.add_path("/ProductName", config.CUSTOM_NAME)
-    svc.add_path("/CustomName", config.CUSTOM_NAME)
-    svc.add_path("/FirmwareVersion", 1)
-    svc.add_path("/HardwareVersion", 1)
+    svc.add_path("/ProductName", CONFIG["custom_name"])
+    svc.add_path("/CustomName", CONFIG["custom_name"])
     svc.add_path("/Connected", 1)
-    svc.add_path("/Position", config.POSITION)
-    svc.add_path("/MaxApparentPower", config.MAX_POWER)
+    svc.add_path("/Position", CONFIG["position"])
+    svc.add_path("/MaxApparentPower", CONFIG["max_power"])
     svc.add_path("/Ac/Power", 0.0, writeable=True)
     svc.add_path("/Ac/Energy/Forward", None, writeable=True)
 
-    for phase in ("L1", "L2", "L3"):
-        svc.add_path(f"/Ac/{phase}/Power", 0.0 if phase == config.PHASE else None, writeable=True)
-        svc.add_path(f"/Ac/{phase}/Voltage", None, writeable=True)
-        svc.add_path(f"/Ac/{phase}/Current", 0.0 if phase == config.PHASE else None, writeable=True)
+    phase = CONFIG["phase"]
+    svc.add_path(f"/Ac/{phase}/Power", 0.0, writeable=True)
+    svc.add_path(f"/Ac/{phase}/Voltage", None, writeable=True)
 
     svc.register()
     return svc
@@ -52,14 +78,15 @@ def set_zero_power():
     """Reset power and current to 0 (e.g. at night when InverterStatus == -1)."""
     if dbus_service is None:
         return
+    phase = CONFIG["phase"]
     dbus_service["/Ac/Power"] = 0.0
-    dbus_service[f"/Ac/{config.PHASE}/Power"] = 0.0
-    dbus_service[f"/Ac/{config.PHASE}/Current"] = 0.0
+    dbus_service[f"/Ac/{phase}/Power"] = 0.0
+    dbus_service[f"/Ac/{phase}/Current"] = 0.0
 
 
 def on_connect(client, userdata, flags, rc, properties=None):
-    logging.info("MQTT connected (rc=%s), subscribing to %s", rc, config.MQTT_TOPIC)
-    client.subscribe(config.MQTT_TOPIC)
+    logging.info("MQTT connected (rc=%s), subscribing to %s", rc, CONFIG["mqtt_topic"])
+    client.subscribe(CONFIG["mqtt_topic"])
 
 
 def on_message(client, userdata, msg):
@@ -95,11 +122,12 @@ def on_message(client, userdata, msg):
     # Calculate current from power and voltage
     current = round(power / voltage, 2) if (voltage and voltage > 0) else 0.0
 
+    phase = CONFIG["phase"]
     dbus_service["/Ac/Power"] = power
-    dbus_service[f"/Ac/{config.PHASE}/Power"] = power
-    dbus_service[f"/Ac/{config.PHASE}/Current"] = current
+    dbus_service[f"/Ac/{phase}/Power"] = power
+    dbus_service[f"/Ac/{phase}/Current"] = current
     if voltage is not None:
-        dbus_service[f"/Ac/{config.PHASE}/Voltage"] = voltage
+        dbus_service[f"/Ac/{phase}/Voltage"] = voltage
 
     # Total generated energy in kWh
     if data.get("TotalGenerateEnergy") is not None:
@@ -108,7 +136,7 @@ def on_message(client, userdata, msg):
 
 def check_timeout():
     """Avoid stale power readings if the gateway stops publishing."""
-    if last_message_time > 0 and (time.monotonic() - last_message_time) > config.MESSAGE_TIMEOUT:
+    if last_message_time > 0 and (time.monotonic() - last_message_time) > CONFIG["message_timeout"]:
         set_zero_power()
     return True
 
@@ -123,9 +151,12 @@ def main():
     else:
         client = mqtt.Client()
 
+    if CONFIG["mqtt_user"]:
+        client.username_pw_set(CONFIG["mqtt_user"], CONFIG["mqtt_pass"])
+
     client.on_connect = on_connect
     client.on_message = on_message
-    client.connect(config.MQTT_HOST, config.MQTT_PORT, keepalive=60)
+    client.connect(CONFIG["mqtt_host"], CONFIG["mqtt_port"], keepalive=60)
     client.loop_start()
 
     GLib.timeout_add_seconds(15, check_timeout)
