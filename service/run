@@ -1,0 +1,4 @@
+#!/bin/sh
+# Start dbus-oig-mqtt daemon and redirect stderr to stdout for multilog
+exec 2>&1
+exec python3 /data/dbus-oig-mqtt/dbus_oig_mqtt.py
