@@ -3,19 +3,23 @@ set -e
 
 SERVICE_NAME="dbus-oig-mqtt"
 SCRIPT_DIR="/data/${SERVICE_NAME}"
-SERVICE_DIR="${SCRIPT_DIR}/service"
-SERVICE_LINK="/service/${SERVICE_NAME}"
 RC_LOCAL="/data/rc.local"
-RC_LINE="${SCRIPT_DIR}/install.sh"
+
+mkdir -p "/var/log/${SERVICE_NAME}" "${SCRIPT_DIR}/service/log"
+
+if [ ! -f "${SCRIPT_DIR}/service/log/run" ]; then
+    printf "#!/bin/sh\nexec multilog t s25000 n4 /var/log/%s\n" "${SERVICE_NAME}" > "${SCRIPT_DIR}/service/log/run"
+fi
 
 chmod +x "${SCRIPT_DIR}/${SERVICE_NAME}.py"
-chmod +x "${SERVICE_DIR}/run"
+chmod +x "${SCRIPT_DIR}/service/run"
+chmod +x "${SCRIPT_DIR}/service/log/run"
 chmod +x "${SCRIPT_DIR}/install.sh"
 chmod +x "${SCRIPT_DIR}/uninstall.sh"
 chmod +x "${SCRIPT_DIR}/restart.sh"
 
-if [ ! -L "${SERVICE_LINK}" ] && [ ! -e "${SERVICE_LINK}" ]; then
-    ln -s "${SERVICE_DIR}" "${SERVICE_LINK}"
+if [ ! -L "/service/${SERVICE_NAME}" ] && [ ! -e "/service/${SERVICE_NAME}" ]; then
+    ln -s "${SCRIPT_DIR}/service" "/service/${SERVICE_NAME}"
 fi
 
 if [ ! -f "${RC_LOCAL}" ]; then
@@ -23,8 +27,8 @@ if [ ! -f "${RC_LOCAL}" ]; then
     chmod +x "${RC_LOCAL}"
 fi
 
-if ! grep -qF "${RC_LINE}" "${RC_LOCAL}" 2>/dev/null; then
-    printf "%s\n" "${RC_LINE}" >> "${RC_LOCAL}"
+if ! grep -qF "${SCRIPT_DIR}/install.sh" "${RC_LOCAL}" 2>/dev/null; then
+    printf "%s\n" "${SCRIPT_DIR}/install.sh" >> "${RC_LOCAL}"
 fi
 
 echo "Installed and started ${SERVICE_NAME}."
