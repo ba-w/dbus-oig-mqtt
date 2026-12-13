@@ -19,6 +19,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 BASE_DIR = os.path.dirname(os.path.realpath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.ini")
 
+fmt_w = lambda p, v: f"{v:.1f}W" if v is not None else "--"
+fmt_v = lambda p, v: f"{v:.1f}V" if v is not None else "--"
+fmt_a = lambda p, v: f"{v:.1f}A" if v is not None else "--"
+fmt_kwh = lambda p, v: f"{v:.2f}kWh" if v is not None else "--"
+
 
 def load_config():
     cfg = configparser.ConfigParser()
@@ -49,11 +54,6 @@ CONFIG = load_config()
 dbus_service = None
 last_message_time = 0.0
 
-fmt_w = lambda p, v: f"{v:.1f}W" if v is not None else "--"
-fmt_v = lambda p, v: f"{v:.1f}V" if v is not None else "--"
-fmt_kwh = lambda p, v: f"{v:.2f}kWh" if v is not None else "--"
-fmt_temp = lambda p, v: f"{v:.1f}°C" if v is not None else "--"
-
 
 def init_dbus():
     DBusGMainLoop(set_as_default=True)
@@ -68,30 +68,27 @@ def init_dbus():
     svc.add_path("/CustomName", CONFIG["custom_name"])
     svc.add_path("/Connected", 1)
     svc.add_path("/Position", CONFIG["position"])
-    svc.add_path("/MaxApparentPower", CONFIG["max_power"])
-    svc.add_path("/Ac/Power", 0.0, writeable=True)
-    svc.add_path("/Ac/Energy/Forward", None, writeable=True)
-    svc.add_path("/Ac/Temperature", None, writeable=True)
+    svc.add_path("/MaxApparentPower", CONFIG["max_power"], gettextcallback=fmt_w)
     svc.add_path("/Ac/Power", 0.0, writeable=True, gettextcallback=fmt_w)
     svc.add_path("/Ac/Energy/Forward", None, writeable=True, gettextcallback=fmt_kwh)
-    svc.add_path("/Ac/Temperature", None, writeable=True, gettextcallback=fmt_temp)
 
     phase = CONFIG["phase"]
-    svc.add_path(f"/Ac/{phase}/Power", 0.0, writeable=True)
-    svc.add_path(f"/Ac/{phase}/Voltage", None, writeable=True)
+    svc.add_path(f"/Ac/{phase}/Power", 0.0, writeable=True, gettextcallback=fmt_w)
+    svc.add_path(f"/Ac/{phase}/Voltage", None, writeable=True, gettextcallback=fmt_v)
+    svc.add_path(f"/Ac/{phase}/Current", None, writeable=True, gettextcallback=fmt_a)
 
     svc.register()
     return svc
 
 
 def set_offline_values():
-    """Reset power to 0 W and clear temperature when inverter is offline or stale."""
+    """Reset power and current when inverter is offline or stale."""
     if dbus_service is None:
         return
     phase = CONFIG["phase"]
     dbus_service["/Ac/Power"] = 0.0
     dbus_service[f"/Ac/{phase}/Power"] = 0.0
-    dbus_service["/Ac/Temperature"] = None
+    dbus_service[f"/Ac/{phase}/Current"] = None
 
 
 def on_connect(client, userdata, flags, rc, properties=None):
@@ -125,30 +122,32 @@ def on_message(client, userdata, msg):
     raw_power = data.get("OutputPower", data.get("L1ThreePhaseGridOutputPower"))
     power = round(float(raw_power), 1) if raw_power is not None else 0.0
 
-    # Grid voltage
+    # Grid voltage (single-phase inverter reports L1 in JSON)
     raw_voltage = data.get("L1ThreePhaseGridVoltage")
     voltage = round(float(raw_voltage), 1) if raw_voltage is not None else None
+
+    # Grid current (single-phase inverter reports L1 in JSON, mapped to configured Victron phase)
+    raw_current = data.get(
+        "L1ThreePhaseGridOutputCurrent",
+        data.get("OutputCurrent"),
+    )
+    current = round(float(raw_current), 1) if raw_current is not None else None
 
     phase = CONFIG["phase"]
     dbus_service["/Ac/Power"] = power
     dbus_service[f"/Ac/{phase}/Power"] = power
     if voltage is not None:
         dbus_service[f"/Ac/{phase}/Voltage"] = voltage
+    if current is not None:
+        dbus_service[f"/Ac/{phase}/Current"] = current
 
     # Total generated energy in kWh
     if data.get("TotalGenerateEnergy") is not None:
         dbus_service["/Ac/Energy/Forward"] = round(float(data["TotalGenerateEnergy"]), 2)
 
-    # Current inverter temperature in °C; clear if missing
-    raw_temp = data.get("InverterTemperature", data.get("TemperatureInsideIPM"))
-    if raw_temp is not None:
-        dbus_service["/Ac/Temperature"] = round(float(raw_temp), 1)
-    else:
-        dbus_service["/Ac/Temperature"] = None
-
 
 def check_timeout():
-    """Avoid stale power and temperature readings if no new MQTT messages arrive."""
+    """Avoid stale power and current readings if no new MQTT messages arrive."""
     if last_message_time > 0 and (time.monotonic() - last_message_time) > CONFIG["message_timeout"]:
         set_offline_values()
     return True
