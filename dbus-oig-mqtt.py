@@ -49,6 +49,11 @@ CONFIG = load_config()
 dbus_service = None
 last_message_time = 0.0
 
+fmt_w = lambda p, v: f"{v:.1f}W" if v is not None else "--"
+fmt_v = lambda p, v: f"{v:.1f}V" if v is not None else "--"
+fmt_kwh = lambda p, v: f"{v:.2f}kWh" if v is not None else "--"
+fmt_temp = lambda p, v: f"{v:.1f}°C" if v is not None else "--"
+
 
 def init_dbus():
     DBusGMainLoop(set_as_default=True)
@@ -67,6 +72,9 @@ def init_dbus():
     svc.add_path("/Ac/Power", 0.0, writeable=True)
     svc.add_path("/Ac/Energy/Forward", None, writeable=True)
     svc.add_path("/Ac/Temperature", None, writeable=True)
+    svc.add_path("/Ac/Power", 0.0, writeable=True, gettextcallback=fmt_w)
+    svc.add_path("/Ac/Energy/Forward", None, writeable=True, gettextcallback=fmt_kwh)
+    svc.add_path("/Ac/Temperature", None, writeable=True, gettextcallback=fmt_temp)
 
     phase = CONFIG["phase"]
     svc.add_path(f"/Ac/{phase}/Power", 0.0, writeable=True)
